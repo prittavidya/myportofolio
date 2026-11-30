@@ -4,9 +4,9 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from main.models import Achievement
-from main.permissions import IsPortfolioOwnerOrEditorOrReadOnly
-from main.serializers import AchievementSerializer
+from main.models import Achievement, Experience
+from main.permissions import IsPortfolioOwnerOrEditorOrReadOnly, IsSuperuserOrReadOnly
+from main.serializers import AchievementSerializer, ExperienceSerializer
 
 
 @api_view(["GET", "HEAD", "POST"])
@@ -72,3 +72,24 @@ def api_logout(request):
     if request.auth is not None:
         request.auth.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(["GET", "HEAD", "POST"])
+@permission_classes([IsSuperuserOrReadOnly])
+def experience_list(request):
+    if request.method in ("GET", "HEAD"):
+        experiences = Experience.objects.order_by("-started_at", "title")
+        serializer = ExperienceSerializer(experiences, many=True)
+        return Response(serializer.data)
+
+    serializer = ExperienceSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET", "HEAD"])
+@permission_classes([IsSuperuserOrReadOnly])
+def experience_detail(request, experience_id):
+    experience = get_object_or_404(Experience, pk=experience_id)
+    return Response(ExperienceSerializer(experience).data)

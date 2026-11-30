@@ -1,7 +1,8 @@
+from django.utils import timezone
 from django.utils.html import strip_tags
 from rest_framework import serializers
 
-from main.models import Achievement
+from main.models import Achievement, Experience
 
 
 class AchievementSerializer(serializers.ModelSerializer):
@@ -41,3 +42,42 @@ class AchievementSerializer(serializers.ModelSerializer):
         if request is None or not request.user.is_authenticated:
             return False
         return request.user in obj.starred_by.all()
+
+
+class ExperienceSerializer(serializers.ModelSerializer):
+    is_ongoing = serializers.BooleanField(read_only=True)
+
+    class Meta:
+        model = Experience
+        fields = [
+            "id", "title", "description", "category", "thumbnail",
+            "started_at", "ended_at", "is_ongoing",
+        ]
+        read_only_fields = ["id"]
+
+    def _clean_required_text(self, value):
+        value = strip_tags(value).strip()
+        if not value:
+            raise serializers.ValidationError("Field ini tidak boleh kosong atau hanya berisi tag HTML.")
+        return value
+
+    def validate_title(self, value):
+        return self._clean_required_text(value)
+
+    def validate_description(self, value):
+        return self._clean_required_text(value)
+
+    def validate_started_at(self, value):
+        if value > timezone.now():
+            raise serializers.ValidationError("Tanggal mulai tidak boleh di masa depan.")
+        return value
+
+    def validate(self, attrs):
+        # Pada PATCH, field yang tidak dikirim diambil dari data yang tersimpan.
+        started_at = attrs.get("started_at", getattr(self.instance, "started_at", None))
+        ended_at = attrs.get("ended_at", getattr(self.instance, "ended_at", None))
+        if started_at and ended_at and ended_at < started_at:
+            raise serializers.ValidationError(
+                {"ended_at": "Tanggal selesai tidak boleh sebelum tanggal mulai."}
+            )
+        return attrs

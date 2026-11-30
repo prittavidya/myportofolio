@@ -6,7 +6,11 @@ from rest_framework import status
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
 
-from main.models import Achievement
+import datetime
+
+from django.utils import timezone
+
+from main.models import Achievement, Experience
 
 
 class AchievementAPITest(APITestCase):
@@ -296,3 +300,110 @@ class TokenAuthAPITest(APITestCase):
         token = self._obtain_token().data["token"]
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {token}")
         self.assertEqual(self.client.get(self.logout_url).status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+
+class ExperienceAPITest(APITestCase):
+    def setUp(self):
+        self.owner = User.objects.create_superuser(
+            username="owner", password="test-password", email="owner@example.com",
+        )
+        self.visitor = User.objects.create_user(username="visitor", password="test-password")
+        self.experience = Experience.objects.create(
+            title="Asisten Dosen PBP",
+            description="Membantu mahasiswa memahami pengembangan web.",
+            category="part-time",
+            started_at=timezone.make_aware(datetime.datetime(2026, 2, 1)),
+        )
+        self.list_url = reverse("api:experience-list")
+        self.detail_url = reverse("api:experience-detail", args=[self.experience.id])
+        self.payload = {
+            "title": "Software Engineer Intern",
+            "description": "Membangun aplikasi mobile.",
+            "category": "internship",
+            "thumbnail": "https://example.com/logo.png",
+            "started_at": "2025-06-01T00:00:00Z",
+            "ended_at": "2025-08-31T00:00:00Z",
+        }
+
+    def _auth(self, user):
+        token = Token.objects.create(user=user)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+
+    def test_public_list_and_detail(self):
+        response = self.client.get(self.list_url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data[0]["title"], "Asisten Dosen PBP")
+        self.assertTrue(response.data[0]["is_ongoing"])
+        self.assertIsNone(response.data[0]["ended_at"])
+
+        response = self.client.get(self.detail_url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["category"], "part-time")
+
+    def test_missing_experience(self):
+        url = reverse("api:experience-detail", args=[uuid.uuid4()])
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_list_is_ordered_by_newest_start_date(self):
+        Experience.objects.create(
+            title="Lama", description="-", started_at=timezone.make_aware(datetime.datetime(2020, 1, 1)),
+        )
+        titles = [item["title"] for item in self.client.get(self.list_url).data]
+        self.assertEqual(titles, ["Asisten Dosen PBP", "Lama"])
+
+    def test_owner_can_create_with_token(self):
+        self._auth(self.owner)
+        response = self.client.post(self.list_url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        created = Experience.objects.get(title="Software Engineer Intern")
+        self.assertEqual(created.started_at.date(), datetime.date(2025, 6, 1))
+        self.assertFalse(response.data["is_ongoing"])
+
+    def test_ongoing_experience_without_end_date(self):
+        self._auth(self.owner)
+        payload = {**self.payload, "ended_at": None, "thumbnail": None}
+        response = self.client.post(self.list_url, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(response.data["is_ongoing"])
+
+    def test_guest_gets_401_and_visitor_gets_403(self):
+        response = self.client.post(self.list_url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self._auth(self.visitor)
+        response = self.client.post(self.list_url, self.payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Experience.objects.count(), 1)
+
+    def test_validation(self):
+        self._auth(self.owner)
+        cases = {
+            "title": {"title": "   "},
+            "description": {"description": "<b></b>"},
+            "category": {"category": "magang"},
+            "thumbnail": {"thumbnail": "bukan-url"},
+            "started_at": {"started_at": "2999-01-01T00:00:00Z", "ended_at": None},
+            "ended_at": {"ended_at": "2025-01-01T00:00:00Z"},
+        }
+        for field, override in cases.items():
+            with self.subTest(field=field):
+                response = self.client.post(self.list_url, {**self.payload, **override}, format="json")
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn(field, response.data)
+        self.assertEqual(Experience.objects.count(), 1)
+
+    def test_html_tags_are_stripped(self):
+        self._auth(self.owner)
+        payload = {**self.payload, "title": "<script>x</script>Intern"}
+        response = self.client.post(self.list_url, payload, format="json")
+        self.assertEqual(response.data["title"], "xIntern")
+
+    def test_detail_is_read_only(self):
+        self._auth(self.owner)
+        response = self.client.delete(self.detail_url)
+        self.assertEqual(response.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def test_experience_without_start_date_defaults_to_now(self):
+        experience = Experience.objects.create(title="Baru", description="-")
+        self.assertLessEqual(abs((timezone.now() - experience.started_at).total_seconds()), 5)
+

@@ -17,3 +17,14 @@ class IsPortfolioOwnerOrEditorOrReadOnly(BasePermission):
         if request.method in ("PUT", "PATCH"):
             return can_edit_achievement(request.user)
         return can_create_or_delete_achievement(request.user)
+
+
+class IsSuperuserOrReadOnly(BasePermission):
+    """Bagian Experience: baca untuk semua pengunjung, tulis hanya pemilik."""
+
+    message = "Hanya pemilik portofolio yang bisa mengubah data ini."
+
+    def has_permission(self, request, view):
+        if request.method in SAFE_METHODS:
+            return True
+        return bool(request.user and request.user.is_superuser)
